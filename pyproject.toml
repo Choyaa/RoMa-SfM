@@ -1,0 +1,29 @@
+[project]
+name = "roma-sfm"
+version = "0.2.0"
+description = "RoMaV2 subpixel matching + multi-view depth anchors + weighted BA"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "numpy",
+  "h5py",
+  "pillow",
+  "tqdm",
+  "pyyaml",
+  "loguru",
+  "scipy",
+  "opencv-python-headless",
+  "pyproj",
+  "natsort",
+  "pycolmap-cuda12==4.0.4",
+]
+
+[project.scripts]
+roma-sfm = "roma_sfm.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["roma_sfm*"]

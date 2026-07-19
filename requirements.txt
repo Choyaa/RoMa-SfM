@@ -1,0 +1,15 @@
+# Core (match against your CUDA / Python >=3.10 env)
+numpy
+h5py
+pillow
+tqdm
+pyyaml
+loguru
+scipy
+opencv-python-headless
+pyproj
+natsort
+
+# Install separately:
+#   pip install -e /path/to/RoMaV2
+# DetectorFreeSfM is used via PYTHONPATH for geo_anchor + COLMAP BA (not pip-installed).

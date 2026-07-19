@@ -1,0 +1,95 @@
+ba:
+  enable: true
+  filter_threshold: 2.5
+  no_filter_pts: false
+  verbose: false
+colmap:
+  ba_refine_principal_point: false
+  filter_max_reproj_error: 2.5
+  geometry_verify_thr: 3.0
+  min_num_matches: 1
+  n_threads: 16
+  no_refine_intrinsics: false
+geo_anchor:
+  clamp_query_roll_zero: false
+  depth_dir: depths
+  depth_qc_edge_margin_px: 8
+  depth_qc_require_valid_patch: true
+  depth_scale: 1.0
+  enable: true
+  fast_build_database: false
+  fast_compact_observations: true
+  fast_lazy_ref_points: true
+  link_max_reproj_px: 3.0
+  link_grid_cols: 16
+  link_grid_rows: 12
+  link_max_ref_observations: 8
+  link_max_tracks_per_query: 500
+  ba_min_query_observations: 30
+  link_min_ref_observations: 2
+  link_use_prior_reproj_filter: false
+  max_depth: 2500.0
+  adaptive_anchor_dist: true
+  min_multi_ref_anchor_dist: 0.1
+  max_multi_ref_anchor_dist: 2.0
+  anchor_adaptive_growth: 2.0
+  anchor_pixel_tolerance: 1.5
+  anchor_relative_depth_tolerance: 0.001
+  anchor_fusion_robust_loss: soft_l1
+  anchor_fusion_max_nfev: 5
+  anchor_uncertainty_floor_m: 0.02
+  anchor_min_ba_weight: 0.05
+  use_anchor_ba_weights: true
+  link_query_query: true
+  link_query_query_min_confidence: 0.1
+  link_query_query_max_matches_per_pair: 500
+  link_max_query_observations: 16
+  min_depth: 0.1
+  origin_path: origin.txt
+  query_camera_model: OPENCV
+  query_initial_distortion:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  query_prior_poses_path: query_prior_poses.txt
+  reference_K:
+  - - 675.0
+    - 0.0
+    - 480.0
+  - - 0.0
+    - 675.0
+    - 270.0
+  - - 0.0
+    - 0.0
+    - 1.0
+  reference_height: 540
+  reference_image_list: reference_images.txt
+  reference_only_tracks: true
+  reference_pose_dir: poses_wgs84
+  reference_poses_path: reference_poses.txt
+  reference_width: 960
+  share_query_camera: true
+  skip_point_triangulation: true
+  use_prior_init: true
+matching:
+  max_pairs: 0
+  pair_mode: hybrid
+  query_neighbor_pairs: 2
+  require_query_query: true
+  require_confidence: true
+  require_schema_v2: true
+  require_manifest: true
+  allow_untracked_raw_cache: false
+  resume: true
+paths:
+  dfsfm_root: third_party/DetectorFreeSfM
+  romav2_root: third_party/RoMaV2
+roma:
+  compile: false
+  device: cuda:0
+  seed: 0
+  min_confidence: 0.05
+  num_matches: 2000
+  preserve_overlap_scores: true
+  setting: mega1500

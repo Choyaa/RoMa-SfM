@@ -1,0 +1,108 @@
+# RoMa-SfM: RoMaV2 fine matching + geo-anchor (ref depth) + BA
+# No MultiviewMatcher post-refinement.
+
+paths:
+  romav2_root: third_party/RoMaV2
+  dfsfm_root: third_party/DetectorFreeSfM
+
+roma:
+  seed: 0
+  setting: mega1500          # outdoor SfM preset (LR+HR fine match inside RoMaV2)
+  # Keep enough random dense samples for cross-ref collisions; cap final tracks below.
+  num_matches: 2000
+  compile: false
+  preserve_overlap_scores: true  # disable Mega1500's >0.05 -> 1 clipping
+  min_confidence: 0.05
+  device: cuda:0
+
+matching:
+  # Keep q-ref metric anchors plus only the bounded local q-q edges already
+  # listed in pairs.txt; hybrid never constructs an all-to-all query graph.
+  pair_mode: hybrid
+  query_neighbor_pairs: 2
+  require_query_query: true
+  require_confidence: true
+  require_schema_v2: true
+  require_manifest: true
+  # Unsafe escape hatch for manually audited pre-manifest raw NPY caches.
+  allow_untracked_raw_cache: false
+  # If true, skip pairs that already exist in raw_matches cache
+  resume: true
+  # Limit pairs for smoke tests (0 = all)
+  max_pairs: 0
+
+geo_anchor:
+  enable: true
+  use_prior_init: true
+  skip_point_triangulation: true   # build tracks from matches; XYZ only from ref depth
+  fast_lazy_ref_points: true       # do not pre-create one 3D point per ref keypoint
+  fast_compact_observations: true  # remove unused 2D points from the COLMAP model
+  fast_build_database: false       # linker does not consume DB two-view verification
+  # Do not alter the pose before association or after BA; use a soft prior if needed.
+  clamp_query_roll_zero: false
+  reference_only_tracks: true
+  reference_image_list: reference_images.txt
+  reference_pose_dir: poses_wgs84
+  reference_poses_path: reference_poses.txt
+  query_prior_poses_path: query_prior_poses.txt
+  depth_dir: depths
+  origin_path: origin.txt
+  reference_width: 960
+  reference_height: 540
+  reference_K:
+    - [675.0, 0.0, 480.0]
+    - [0.0, 675.0, 270.0]
+    - [0.0, 0.0, 1.0]
+  query_camera_model: OPENCV
+  share_query_camera: true
+  query_initial_distortion: [0.0, 0.0, 0.0, 0.0]
+  depth_scale: 1.0
+  min_depth: 0.1
+  max_depth: 2500.0
+  depth_qc_edge_margin_px: 8
+  depth_qc_require_valid_patch: true
+  # Build true multi-ref tracks and retain only a robust 3D-consistent subset.
+  link_min_ref_observations: 2
+  link_max_ref_observations: 8
+  link_max_tracks_per_query: 500   # spatially balanced cap after multi-ref/depth QC
+  ba_min_query_observations: 30    # zero-link queries always fail independently
+  link_grid_rows: 12
+  link_grid_cols: 16
+  link_use_prior_reproj_filter: false
+  # Strict-first staged gate; depth/focal uncertainty is used for fusion/covariance.
+  adaptive_anchor_dist: true
+  min_multi_ref_anchor_dist: 0.1
+  max_multi_ref_anchor_dist: 2.0
+  anchor_adaptive_growth: 2.0
+  anchor_pixel_tolerance: 1.5
+  anchor_relative_depth_tolerance: 0.001
+  anchor_fusion_robust_loss: soft_l1
+  anchor_fusion_max_nfev: 5
+  anchor_uncertainty_floor_m: 0.02
+  anchor_min_ba_weight: 0.05
+  use_anchor_ba_weights: true
+  link_query_query: true
+  link_query_query_min_confidence: 0.1
+  # Keep the strongest local q-q edges; avoids materializing millions of Python edges.
+  link_query_query_max_matches_per_pair: 500
+  link_max_query_observations: 16
+  link_max_reproj_px: 3.0
+
+colmap:
+  geometry_verify_thr: 3.0
+  # BA jointly refines query extrinsics + shared query focal/distortion.
+  # Coarse geo-anchor init still freezes K in pipeline.py; only the BA stage uses this.
+  no_refine_intrinsics: false
+  ba_refine_principal_point: false  # avoid cx/cy absorbing anchor common-mode bias
+  n_threads: 16
+  # Compact DB contains only trusted accepted-track correspondences.
+  min_num_matches: 1
+  filter_max_reproj_error: 2.5
+
+ba:
+  # Single BA pass (no multiview keypoint refine): query pose + K together.
+  # Ref poses stay fixed via fixed_images.txt; 3D stays fixed via fixed_points3D.txt.
+  enable: true
+  filter_threshold: 2.5
+  no_filter_pts: false
+  verbose: false
