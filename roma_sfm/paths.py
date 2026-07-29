@@ -28,6 +28,7 @@ def load_config(path: Path | str) -> dict[str, Any]:
 
 
 def ensure_romav2_on_path(romav2_root: Path | str) -> Path:
+    """Legacy helper kept for older configs; prefer ensure_gim_on_path."""
     root = _resolve_source_root(romav2_root)
     src = root / "src"
     if not (src / "romav2").is_dir():
@@ -35,6 +36,20 @@ def ensure_romav2_on_path(romav2_root: Path | str) -> Path:
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
     return root
+
+
+def ensure_gim_on_path(gim_root: Path | str) -> Path:
+    """Add GIM repo root so `networks.roma` / `tools` import like demo.py."""
+    root = _resolve_source_root(gim_root)
+    if not (root / "networks" / "roma" / "roma.py").is_file():
+        raise FileNotFoundError(f"GIM RoMa package not found under {root}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    return root
+
+
+def resolve_path(value: Path | str) -> Path:
+    return _resolve_source_root(value)
 
 
 def ensure_dfsfm_on_path(dfsfm_root: Path | str) -> Path:

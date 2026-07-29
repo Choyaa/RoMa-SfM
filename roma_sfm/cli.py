@@ -13,7 +13,7 @@ DEFAULT_CONFIG = REPOSITORY_ROOT / "configs" / "default.yaml"
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="RoMaV2 fine matching -> depth geo-anchors -> weighted COLMAP BA"
+        description="GIM-RoMa fine matching -> depth geo-anchors -> weighted COLMAP BA"
     )
     parser.add_argument(
         "--scene",

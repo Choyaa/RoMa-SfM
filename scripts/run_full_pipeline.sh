@@ -115,6 +115,13 @@ POINTS="${WORK}/colmap_ba/points3D.bin"
 for path in "${POSES}" "${INTRINSICS}" "${POINTS}"; do
   [[ -s "${path}" ]] || { echo "required SfM output missing or empty: ${path}" >&2; exit 1; }
 done
+POSE_COORDINATE_SYSTEM="$(python -c \
+  'import json,sys; print(str(json.load(open(sys.argv[1], encoding="utf-8")).get("coordinate_system", "ecef")).lower())' \
+  "${INPUT}/intrinsics_meta.json")"
+case "${POSE_COORDINATE_SYSTEM}" in
+  ecef|normalized) ;;
+  *) echo "unsupported pose coordinate system: ${POSE_COORDINATE_SYSTEM}" >&2; exit 1 ;;
+esac
 
 EVAL_ROOT="${WORK}/3dgs"
 MODEL_TXT="${EVAL_ROOT}/sfm_model_txt"
@@ -131,6 +138,7 @@ python "${ROOT}/scripts/export_3dgs_scene.py" \
   --poses "${POSES}" \
   --images "${INPUT}/query" \
   --intrinsics "${INTRINSICS}" \
+  --coordinate-system "${POSE_COORDINATE_SYSTEM}" \
   --out "${SCENE}" \
   --max-frames "${MAX_FRAMES}" \
   --sfm-model "${MODEL_TXT}" \

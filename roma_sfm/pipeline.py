@@ -1,4 +1,4 @@
-"""End-to-end: RoMaV2 match → geo-anchor (ref depth) → BA (no multiview)."""
+"""End-to-end: GIM-RoMa match → geo-anchor (ref depth) → BA (no multiview)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from loguru import logger
 
 from .aggregate_matches import aggregate_and_save
 from .ba_only import run_ba_only
-from .paths import ensure_dfsfm_on_path, ensure_romav2_on_path, load_config
+from .paths import ensure_dfsfm_on_path, ensure_gim_on_path, load_config
 from .prepare_scene import list_images, read_pairs, resolve_pair_paths
-# match_romav2 imported lazily (needs newer torch than some DFSFM envs)
+# match_gim_roma imported lazily (needs torch + GIM weights)
 
 
 MATCHING_SCHEMA_VERSION = 2
@@ -388,7 +388,12 @@ def run_pipeline(
     if resume_coarse and skip_sfm:
         raise ValueError("resume_coarse and skip_sfm are mutually exclusive")
 
-    ensure_romav2_on_path(cfg["paths"]["romav2_root"])
+    gim_root = cfg["paths"].get("gim_root")
+    if not gim_root:
+        raise KeyError(
+            "config paths.gim_root is required (expected third_party/gim)"
+        )
+    ensure_gim_on_path(gim_root)
 
     images_dir = scene_dir / "images"
     pairs_path = scene_dir / "pairs.txt"
@@ -565,7 +570,7 @@ def run_pipeline(
                 "matching manifest and four H5 outputs are current; reusing them"
             )
         else:
-            from .match_romav2 import build_matcher_from_cfg, match_pair_list
+            from .match_gim_roma import build_matcher_from_cfg, match_pair_list
 
             if complete_bundle:
                 logger.warning(
@@ -605,7 +610,7 @@ def run_pipeline(
                 )
             elif resume and not reuse_raw_cache:
                 logger.warning(
-                    "RoMa matcher configuration or image fingerprints changed; "
+                    "GIM-RoMa matcher configuration or image fingerprints changed; "
                     "invalidating all raw pair caches"
                 )
 
@@ -631,7 +636,7 @@ def run_pipeline(
                             )
                     except (OSError, ValueError) as exc:
                         logger.warning(
-                            f"raw RoMa cache is corrupt/incompatible; rematching "
+                            f"raw GIM-RoMa cache is corrupt/incompatible; rematching "
                             f"{p0.name} {p1.name}: {exc}"
                         )
                         todo.append((p0, p1))
@@ -639,7 +644,10 @@ def run_pipeline(
                         raw[key] = cached
                 else:
                     todo.append((p0, p1))
-            logger.info(f"RoMaV2: {len(todo)} pairs to match ({len(pair_paths) - len(todo)} cached)")
+            logger.info(
+                f"GIM-RoMa: {len(todo)} pairs to match "
+                f"({len(pair_paths) - len(todo)} cached)"
+            )
             if todo:
                 import numpy as np
 

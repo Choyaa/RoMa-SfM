@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +31,25 @@ def test_load_shared_ba_intrinsics(tmp_path: Path) -> None:
     assert load_exporter().load_intrinsics(intrinsics, 1, 1) == (
         960, 540, 700.0, 701.0, 480.5, 270.5
     )
+
+
+def test_normalized_pose_export_is_direct_colmap_c2w() -> None:
+    exporter = load_exporter()
+    pose = np.asarray([1.0, 2.0, 3.0, 10.0, -20.0, 35.0])
+    center = pose[:3].copy()
+    r_w2c, t_w2c = exporter.pose_to_w2c(
+        pose, center, coordinate_system="normalized"
+    )
+
+    expected_c2w = np.eye(4)
+    expected_c2w[:3, :3] = Rotation.from_euler(
+        "xyz", pose[3:6], degrees=True
+    ).as_matrix()
+    expected_c2w[:3, 3] = center
+    actual_w2c = np.eye(4)
+    actual_w2c[:3, :3] = r_w2c
+    actual_w2c[:3, 3] = t_w2c
+    np.testing.assert_allclose(actual_w2c, np.linalg.inv(expected_c2w), atol=1e-12)
 
 
 def test_write_strict_3dgs_report(tmp_path: Path) -> None:

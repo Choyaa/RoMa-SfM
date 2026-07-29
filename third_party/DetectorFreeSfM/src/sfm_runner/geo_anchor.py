@@ -1,6 +1,8 @@
 import json
 import heapq
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os.path as osp
 import re
 from contextlib import ExitStack
@@ -204,8 +206,15 @@ class GeoAnchorScene:
         self.query_prior_poses_path = _as_path(
             scene_dir, _cfg_get(cfg, "query_prior_poses_path", None), "query_prior_poses.txt"
         )
+        self.image_dir = _as_path(scene_dir, _cfg_get(cfg, "image_dir", None), "images")
         self.depth_dir = _as_path(scene_dir, _cfg_get(cfg, "depth_dir", None), "depths")
         self.origin_path = _as_path(scene_dir, _cfg_get(cfg, "origin_path", None), "origin.txt")
+        self.coordinate_system = str(_cfg_get(cfg, "coordinate_system", "ecef")).lower()
+        if self.coordinate_system not in {"ecef", "normalized"}:
+            raise ValueError(
+                f"unsupported geo-anchor coordinate_system={self.coordinate_system!r}; "
+                "expected 'ecef' or 'normalized'"
+            )
         self.reference_k = np.array(_cfg_get(cfg, "reference_K", REFERENCE_K), dtype=float)
         self.reference_width = int(_cfg_get(cfg, "reference_width", REFERENCE_SIZE[0]))
         self.reference_height = int(_cfg_get(cfg, "reference_height", REFERENCE_SIZE[1]))
@@ -245,6 +254,17 @@ class GeoAnchorScene:
         self.depth_qc_require_valid_patch = bool(
             _cfg_get(cfg, "depth_qc_require_valid_patch", True)
         )
+        depth_qc_min_brightness = _cfg_get(cfg, "depth_qc_min_brightness", None)
+        self.depth_qc_min_brightness = (
+            None
+            if depth_qc_min_brightness is None
+            else float(depth_qc_min_brightness)
+        )
+        if (
+            self.depth_qc_min_brightness is not None
+            and self.depth_qc_min_brightness < 0.0
+        ):
+            raise ValueError("depth_qc_min_brightness must be >= 0 or null")
         max_multi_ref_anchor_dist = _cfg_get(
             cfg, "max_multi_ref_anchor_dist", MAX_ADAPTIVE_ANCHOR_DISTANCE_M
         )
@@ -317,6 +337,7 @@ class GeoAnchorScene:
         self.drop_unanchored_points = bool(_cfg_get(cfg, "drop_unanchored_points", True))
         self._depth_cache = {}
         self._depth_valid_mask_cache = {}
+        self._reference_brightness_cache = {}
         self.clamp_query_roll_zero_enabled = bool(
             _cfg_get(cfg, "clamp_query_roll_zero", False)
         )
@@ -354,6 +375,7 @@ class GeoAnchorScene:
         self.link_max_tracks_per_query = max(
             0, int(_cfg_get(cfg, "link_max_tracks_per_query", 2000))
         )
+        self.link_workers = max(1, int(_cfg_get(cfg, "link_workers", 1)))
         self.link_grid_rows = max(1, int(_cfg_get(cfg, "link_grid_rows", 12)))
         self.link_grid_cols = max(1, int(_cfg_get(cfg, "link_grid_cols", 16)))
         self.fast_lazy_ref_points = bool(_cfg_get(cfg, "fast_lazy_ref_points", True))
@@ -429,12 +451,27 @@ class GeoAnchorScene:
         return poses
 
     def _load_or_make_origin(self):
+        if self.coordinate_system == "normalized":
+            if osp.exists(self.origin_path):
+                return np.loadtxt(self.origin_path).reshape(3).astype(float)
+            return np.zeros(3, dtype=float)
         if osp.exists(self.origin_path):
             return np.loadtxt(self.origin_path).reshape(3).astype(float)
         first_name = sorted(self.reference_names)[0]
         return wgs84_to_ecef(self.reference_poses[first_name][:3])
 
     def _pose_to_local_transform(self, pose):
+        if self.coordinate_system == "normalized":
+            transform = np.eye(4, dtype=float)
+            # normalized CityGaussian poses are local xyz + xyz Euler angles;
+            # unlike ECEF poses, the translation must not be interpreted as
+            # longitude/latitude/altitude.
+            transform[:3, :3] = Rotation.from_euler(
+                "xyz", np.asarray(pose[3:6], dtype=float), degrees=True
+            ).as_matrix()
+            transform[:3, 3] = np.asarray(pose[:3], dtype=float)
+            transform[:3, 3] -= self.origin
+            return transform
         transform = wgs84_euler_to_c2w_ecef(pose)
         transform[:3, 3] -= self.origin
         return transform
@@ -695,8 +732,39 @@ class GeoAnchorScene:
     def _load_depth_valid_mask_cached(self, image_name, depth):
         key = osp.basename(image_name)
         if key not in self._depth_valid_mask_cache:
-            self._depth_valid_mask_cache[key] = self._depth_valid_mask(depth)
+            valid = self._depth_valid_mask(depth)
+            if self.depth_qc_min_brightness is not None:
+                brightness = self._load_reference_brightness_cached(image_name, depth.shape)
+                valid &= brightness > self.depth_qc_min_brightness
+            self._depth_valid_mask_cache[key] = valid
         return self._depth_valid_mask_cache[key]
+
+    def _load_reference_brightness_cached(self, image_name, depth_shape):
+        """Return mean RGB intensity used to reject empty rendered background.
+
+        CityGaussian can emit finite positive depth for near-black sky / empty
+        Gaussian pixels.  Depth-only QC therefore cannot distinguish those
+        samples from real geometry.  This mirrors PiLoT CityGaussian's
+        ``black_bg_thresh`` rule and is deliberately opt-in so ordinary camera
+        images and existing ECEF scenes are unaffected.
+        """
+        key = osp.basename(image_name)
+        if key not in self._reference_brightness_cache:
+            path = osp.join(self.image_dir, key)
+            image = cv2.imread(path, cv2.IMREAD_COLOR)
+            if image is None:
+                raise FileNotFoundError(
+                    f"Missing reference RGB image for background depth QC: {path}"
+                )
+            if image.shape[:2] != tuple(depth_shape):
+                raise ValueError(
+                    "Reference RGB/depth size mismatch for "
+                    f"{key}: image={image.shape[:2]}, depth={tuple(depth_shape)}"
+                )
+            self._reference_brightness_cache[key] = image.astype(np.float32).mean(
+                axis=2
+            )
+        return self._reference_brightness_cache[key]
 
     def _depth_valid_mask(self, depth):
         valid = np.isfinite(depth) & (depth > self.min_depth)
@@ -979,6 +1047,13 @@ class GeoAnchorScene:
         )
 
     def pose_to_local_transform(self, pose):
+        if self.coordinate_system == "normalized":
+            transform = np.eye(4, dtype=float)
+            transform[:3, :3] = Rotation.from_euler(
+                "xyz", np.asarray(pose[3:6], dtype=float), degrees=True
+            ).as_matrix()
+            transform[:3, 3] = np.asarray(pose[:3], dtype=float) - self.origin
+            return transform
         transform = wgs84_euler_to_c2w_ecef(pose)
         transform[:3, 3] -= self.origin
         return transform
@@ -1116,8 +1191,14 @@ class GeoAnchorScene:
                 continue
             transform = colmap_to_c2w(image.qvec, image.tvec)
             transform[:3, 3] += self.origin
-            pose = c2w_ecef_to_wgs84_euler(transform)
-            pose[3] = 0.0
+            if self.coordinate_system == "normalized":
+                pose = np.concatenate(
+                    [transform[:3, 3], Rotation.from_matrix(transform[:3, :3]).as_euler("xyz", degrees=True)]
+                )
+                pose[3] = 0.0
+            else:
+                pose = c2w_ecef_to_wgs84_euler(transform)
+                pose[3] = 0.0
             qvec, tvec = c2w_to_colmap(self.pose_to_local_transform(pose))
             images[image_id] = Image(
                 id=image.id,
@@ -1162,7 +1243,12 @@ class GeoAnchorScene:
                 continue
             transform = colmap_to_c2w(image.qvec, image.tvec)
             transform[:3, 3] += self.origin
-            pose6 = c2w_ecef_to_wgs84_euler(transform)
+            if self.coordinate_system == "normalized":
+                pose6 = np.concatenate(
+                    [transform[:3, 3], Rotation.from_matrix(transform[:3, :3]).as_euler("xyz", degrees=True)]
+                )
+            else:
+                pose6 = c2w_ecef_to_wgs84_euler(transform)
             rows.append((name, pose6))
         with open(output_path, "w") as f:
             for name, pose6 in sorted(rows, key=lambda item: _natural_sort_key(item[0])):
@@ -2607,29 +2693,38 @@ def link_query_observations_from_matches(
             )
 
         query_names = sorted(pairs_by_query, key=_natural_sort_key)
-        for query_number, query_name in enumerate(query_names, start=1):
+        link_workers = max(1, int(getattr(scene, "link_workers", 1) or 1))
+        io_lock = threading.Lock()
+
+        def build_query_proposals(query_name):
             query_id = name_to_id[query_name]
             query_image = images[query_id]
             query_camera = cameras[query_image.camera_id]
-            query_xys = load_source_xys(query_id)
+            with io_lock:
+                query_xys = load_source_xys(query_id)
             query_idx_chunks = []
             ref_idx_chunks = []
             ref_id_chunks = []
             confidence_chunks = []
+            local_malformed = 0
+            local_raw_qref = 0
+            local_dropped_support = 0
+            local_dropped_depth = 0
+            local_reproj_rejected = 0
 
             for pair_key, ref_name, ref_is_first in sorted(
                 pairs_by_query[query_name], key=lambda item: (item[1], item[0])
             ):
                 ref_id = name_to_id[ref_name]
-                ref_image = images[ref_id]
-                ref_xys = load_source_xys(ref_id)
-                index_arrays = _match_index_arrays(hfile[pair_key][...])
-                if index_arrays is None:
-                    malformed_pairs += 1
-                    continue
-                idx0_arr, idx1_arr = index_arrays
-                raw_qref_matches += len(idx0_arr)
-                pair_confidences = load_match_scores(pair_key, len(idx0_arr))
+                with io_lock:
+                    ref_xys = load_source_xys(ref_id)
+                    index_arrays = _match_index_arrays(hfile[pair_key][...])
+                    if index_arrays is None:
+                        local_malformed += 1
+                        continue
+                    idx0_arr, idx1_arr = index_arrays
+                    local_raw_qref += len(idx0_arr)
+                    pair_confidences = load_match_scores(pair_key, len(idx0_arr))
                 ref_indices = np.asarray(
                     idx0_arr if ref_is_first else idx1_arr, dtype=np.int64
                 )
@@ -2661,9 +2756,6 @@ def link_query_observations_from_matches(
                 candidate_ref_id = np.concatenate(ref_id_chunks)
                 candidate_confidence = np.concatenate(confidence_chunks)
 
-                # Retain the highest-confidence match for each
-                # (query observation, reference image), then the smallest ref
-                # index as a deterministic tie-break.
                 order = np.lexsort(
                     (
                         candidate_ref_idx,
@@ -2691,16 +2783,13 @@ def link_query_observations_from_matches(
                 )
                 group_counts = np.diff(np.r_[group_starts, len(candidate_query_idx)])
                 supported_groups = group_counts >= min_refs
-                dropped_support += int(np.count_nonzero(~supported_groups))
+                local_dropped_support += int(np.count_nonzero(~supported_groups))
                 supported_rows = np.repeat(supported_groups, group_counts)
                 candidate_query_idx = candidate_query_idx[supported_rows]
                 candidate_ref_id = candidate_ref_id[supported_rows]
                 candidate_ref_idx = candidate_ref_idx[supported_rows]
                 candidate_confidence = candidate_confidence[supported_rows]
 
-                # Depth interpolation/QC and backprojection are batched per
-                # reference image.  The result remains aligned with the rows
-                # sorted by query index for cheap proposal grouping below.
                 candidate_xyz = np.full(
                     (len(candidate_query_idx), 3), np.nan, dtype=float
                 )
@@ -2709,15 +2798,16 @@ def link_query_observations_from_matches(
                     ref_rows = np.flatnonzero(candidate_ref_id == ref_id)
                     ref_image = images[int(ref_id)]
                     ref_name = osp.basename(ref_image.name)
-                    ref_xys = load_source_xys(int(ref_id))
-                    batch_xys = ref_xys[candidate_ref_idx[ref_rows]]
-                    batch_xyz, batch_valid = (
-                        scene.backproject_reference_observations(
-                            ref_name,
-                            batch_xys,
-                            cameras[ref_image.camera_id],
+                    with io_lock:
+                        ref_xys = load_source_xys(int(ref_id))
+                        batch_xys = ref_xys[candidate_ref_idx[ref_rows]]
+                        batch_xyz, batch_valid = (
+                            scene.backproject_reference_observations(
+                                ref_name,
+                                batch_xys,
+                                cameras[ref_image.camera_id],
+                            )
                         )
-                    )
                     candidate_xyz[ref_rows] = batch_xyz
                     anchor_valid[ref_rows] = batch_valid
 
@@ -2752,7 +2842,8 @@ def link_query_observations_from_matches(
                     ref_idx = int(candidate_ref_idx[row])
                     ref_image = images[ref_id]
                     ref_name = osp.basename(ref_image.name)
-                    xy = load_source_xys(ref_id)[ref_idx]
+                    with io_lock:
+                        xy = load_source_xys(ref_id)[ref_idx]
                     observations.append(
                         _RefAnchorObservation(
                             image_id=int(ref_id),
@@ -2768,7 +2859,7 @@ def link_query_observations_from_matches(
                     observations, max_dist, max_refs, scene=scene
                 )
                 if len(selected) < min_refs:
-                    dropped_depth_or_spread += 1
+                    local_dropped_depth += 1
                     continue
                 if use_prior_gate:
                     proposal_xyz = _select_depth_anchor_xyz(scene, selected)
@@ -2780,7 +2871,7 @@ def link_query_observations_from_matches(
                         query_xys[query_idx],
                     )
                     if reproj is None or reproj > max_reproj:
-                        reproj_rejected += 1
+                        local_reproj_rejected += 1
                         continue
                 proposals.append(
                     {
@@ -2800,7 +2891,19 @@ def link_query_observations_from_matches(
                 int(getattr(scene, "link_grid_rows", 12)),
                 int(getattr(scene, "link_grid_cols", 16)),
             )
+            return {
+                "query_name": query_name,
+                "proposals": proposals,
+                "malformed_pairs": local_malformed,
+                "raw_qref_matches": local_raw_qref,
+                "dropped_support": local_dropped_support,
+                "dropped_depth_or_spread": local_dropped_depth,
+                "reproj_rejected": local_reproj_rejected,
+            }
 
+        def commit_query_proposals(query_name, proposals):
+            nonlocal linked, reused, merged, dropped_conflict, next_track_id
+            query_id = name_to_id[query_name]
             for proposal in proposals:
                 query_idx = int(proposal["query_idx"])
                 proposal_refs = proposal["refs"]
@@ -2831,10 +2934,6 @@ def link_query_observations_from_matches(
                 elif len(owner_ids) == 1:
                     owner_id = next(iter(owner_ids))
 
-                # One H5 query observation has exactly one owner.  If its
-                # current track cannot merge with every owner touched by this
-                # proposal, do not move it to a different track and leave a
-                # stale duplicate behind.
                 if existing_query_owner is not None and owner_id is None:
                     dropped_conflict += 1
                     continue
@@ -2859,14 +2958,11 @@ def link_query_observations_from_matches(
                     if refs is not None:
                         options.append((len(accepted), -_fast_observation_spread(list(refs.values())), owner_id, refs))
 
-                # A new track may use only currently unowned observations.
                 if existing_query_owner is None:
                     refs, accepted = combined_refs(None, proposal_refs, owner_id=None)
                     if refs is not None:
                         options.append((len(accepted), -_fast_observation_spread(list(refs.values())), None, refs))
 
-                # If several incompatible owners exist, also test each one with
-                # the unowned observations instead of starving later queries.
                 if owner_id is None and owner_ids and existing_query_owner is None:
                     for candidate_owner in sorted(owner_ids):
                         if query_id in tracks[candidate_owner].queries:
@@ -2900,11 +2996,58 @@ def link_query_observations_from_matches(
                     ref_owner[(obs.image_id, obs.point2D_idx)] = chosen_owner
                 linked += 1
 
-            if query_number % 50 == 0 or query_number == len(query_names):
-                logger.info(
-                    f"Multi-ref linker progress: {query_number}/{len(query_names)} "
-                    f"queries, active_tracks={len(tracks)}, query_links={linked}."
-                )
+        if link_workers <= 1:
+            for query_number, query_name in enumerate(query_names, start=1):
+                result = build_query_proposals(query_name)
+                malformed_pairs += result["malformed_pairs"]
+                raw_qref_matches += result["raw_qref_matches"]
+                dropped_support += result["dropped_support"]
+                dropped_depth_or_spread += result["dropped_depth_or_spread"]
+                reproj_rejected += result["reproj_rejected"]
+                commit_query_proposals(query_name, result["proposals"])
+                if query_number % 50 == 0 or query_number == len(query_names):
+                    logger.info(
+                        f"Multi-ref linker progress: {query_number}/{len(query_names)} "
+                        f"queries, active_tracks={len(tracks)}, query_links={linked}."
+                    )
+        else:
+            logger.info(
+                f"Multi-ref linker proposal workers={link_workers} "
+                f"for {len(query_names)} queries (merge remains serial)."
+            )
+            # Warm keypoint cache before fan-out to cut lock contention.
+            for image_id in images:
+                with io_lock:
+                    load_source_xys(image_id)
+            results_by_name = {}
+            with ThreadPoolExecutor(max_workers=link_workers) as pool:
+                futures = {
+                    pool.submit(build_query_proposals, query_name): query_name
+                    for query_name in query_names
+                }
+                done = 0
+                for future in as_completed(futures):
+                    result = future.result()
+                    results_by_name[result["query_name"]] = result
+                    done += 1
+                    if done % 50 == 0 or done == len(query_names):
+                        logger.info(
+                            f"Multi-ref linker proposals: {done}/{len(query_names)} "
+                            f"queries prepared."
+                        )
+            for query_number, query_name in enumerate(query_names, start=1):
+                result = results_by_name[query_name]
+                malformed_pairs += result["malformed_pairs"]
+                raw_qref_matches += result["raw_qref_matches"]
+                dropped_support += result["dropped_support"]
+                dropped_depth_or_spread += result["dropped_depth_or_spread"]
+                reproj_rejected += result["reproj_rejected"]
+                commit_query_proposals(query_name, result["proposals"])
+                if query_number % 50 == 0 or query_number == len(query_names):
+                    logger.info(
+                        f"Multi-ref linker progress: {query_number}/{len(query_names)} "
+                        f"queries, active_tracks={len(tracks)}, query_links={linked}."
+                    )
 
         def replace_track_owners(owner_ids, chosen_owner, merged_track):
             nonlocal merged

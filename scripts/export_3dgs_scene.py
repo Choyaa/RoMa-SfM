@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export fixed WGS84+Euler poses to a classic 3DGS COLMAP scene.
+"""Export fixed WGS84 or normalized xyz+Euler poses to a 3DGS COLMAP scene.
 
 Creates:
   <out>/images/          symlinks to RGB
@@ -132,9 +132,16 @@ def qvec_to_rotmat(qvec: np.ndarray) -> np.ndarray:
     return SciR.from_quat([qx, qy, qz, qw]).as_matrix()
 
 
-def pose_to_w2c(pose6: np.ndarray, center: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    lon, lat, alt, roll, pitch, yaw = pose6
-    R_c2w = euler_to_R_c2w_opencv(roll, pitch, yaw)
+def pose_to_w2c(
+    pose6: np.ndarray,
+    center: np.ndarray,
+    coordinate_system: str = "ecef",
+) -> tuple[np.ndarray, np.ndarray]:
+    if coordinate_system == "normalized":
+        R_c2w = SciR.from_euler("xyz", pose6[3:6], degrees=True).as_matrix()
+    else:
+        _, _, _, roll, pitch, yaw = pose6
+        R_c2w = euler_to_R_c2w_opencv(roll, pitch, yaw)
     c2w = np.eye(4)
     c2w[:3, :3] = R_c2w
     c2w[:3, 3] = center
@@ -156,6 +163,7 @@ def write_images_txt(
     names: list[str],
     poses: np.ndarray,
     centers: np.ndarray,
+    coordinate_system: str = "ecef",
 ):
     lines = [
         "# Image list with two lines of data per image:",
@@ -163,7 +171,7 @@ def write_images_txt(
         "#   POINTS2D[] as (X, Y, POINT3D_ID)",
     ]
     for i, (name, pose, c) in enumerate(zip(names, poses, centers), start=1):
-        R_w2c, t_w2c = pose_to_w2c(pose, c)
+        R_w2c, t_w2c = pose_to_w2c(pose, c, coordinate_system)
         q = rotmat2qvec(R_w2c)
         lines.append(
             f"{i} {q[0]:.8f} {q[1]:.8f} {q[2]:.8f} {q[3]:.8f} "
@@ -346,7 +354,7 @@ def align_sfm_points_to_centers(
         "n_points": int(len(xyz)),
     }
     print(
-        f"SfM Sim3→ENU: n_cam={len(common)} scale={s:.6f} "
+        f"SfM Sim3 alignment: n_cam={len(common)} scale={s:.6f} "
         f"RMSE={rmse:.3f}m med={med:.3f}m → {len(xyz)} points"
     )
     if rmse > 2.0:
@@ -408,7 +416,10 @@ def link_images(image_dir: Path, names: list[str], out_images: Path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--poses", type=Path, required=True, help="name lon lat alt roll pitch yaw")
+    ap.add_argument(
+        "--poses", type=Path, required=True,
+        help="name lon lat alt roll pitch yaw, or name x y z euler_x euler_y euler_z",
+    )
     ap.add_argument("--images", type=Path, required=True, help="RGB folder")
     ap.add_argument("--out", type=Path, required=True, help="output scene root")
     ap.add_argument(
@@ -417,6 +428,12 @@ def main():
     )
     ap.add_argument("--width", type=int, default=960)
     ap.add_argument("--height", type=int, default=540)
+    ap.add_argument(
+        "--coordinate-system",
+        choices=("ecef", "wgs84", "normalized"),
+        default="ecef",
+        help="ecef/wgs84 input rows are WGS84 poses; normalized rows are local COLMAP c2w",
+    )
     ap.add_argument("--num-points", type=int, default=100_000, help="random init count if no --sfm-model")
     ap.add_argument("--max-frames", type=int, default=0, help="0=all; else subsample evenly")
     ap.add_argument(
@@ -456,14 +473,21 @@ def main():
         raise ValueError(
             f"intrinsics size {(width, height)} != RGB size {(image_width, image_height)}"
         )
-    lon0, lat0, alt0 = map(float, poses[0, :3])
-    centers = wgs84_to_enu(poses, lon0, lat0, alt0)
+    coordinate_system = "ecef" if args.coordinate_system == "wgs84" else args.coordinate_system
+    origin = np.asarray(poses[0, :3], dtype=np.float64)
+    if coordinate_system == "normalized":
+        centers = np.asarray(poses[:, :3], dtype=np.float64).copy()
+    else:
+        centers = wgs84_to_enu(poses, *origin)
 
     sparse = args.out / "sparse" / "0"
     sparse.mkdir(parents=True, exist_ok=True)
     link_images(args.images, names, args.out / "images")
     write_cameras_txt(sparse / "cameras.txt", args.width, args.height, fx, fy, cx, cy)
-    write_images_txt(sparse / "images.txt", names, poses, centers)
+    write_images_txt(
+        sparse / "images.txt", names, poses, centers,
+        coordinate_system=coordinate_system,
+    )
 
     clear_stale_point_files(sparse)
     points_meta: dict | None = None
@@ -482,18 +506,22 @@ def main():
         init_kind = "random"
 
     meta = {
+        "coordinate_system": coordinate_system,
         "n_images": len(names),
         "fx": fx,
         "fy": fy,
         "cx": cx,
         "cy": cy,
-        "origin_wgs84": [lon0, lat0, alt0],
         "poses": str(args.poses),
         "images": str(args.images),
         "intrinsics": str(args.intrinsics) if args.intrinsics else None,
         "poses_fixed": True,
         "point_init": init_kind,
     }
+    if coordinate_system == "normalized":
+        meta["origin_xyz"] = origin.tolist()
+    else:
+        meta["origin_wgs84"] = origin.tolist()
     if points_meta is not None:
         meta["sfm_align"] = points_meta
     (args.out / "scene_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")

@@ -1,8 +1,5 @@
 __pycache__/
 *.py[cod]
-.coverage
-.coverage.*
-.hypothesis/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

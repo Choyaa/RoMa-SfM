@@ -84,12 +84,12 @@ matching:
   resume: true
 paths:
   dfsfm_root: third_party/DetectorFreeSfM
-  romav2_root: third_party/RoMaV2
+  gim_root: third_party/gim
 roma:
-  compile: false
+  checkpoint: third_party/gim/weights/gim_roma_100h.ckpt
   device: cuda:0
   seed: 0
+  img_size: 672
   min_confidence: 0.05
   num_matches: 2000
-  preserve_overlap_scores: true
-  setting: mega1500
+  resize_max: null

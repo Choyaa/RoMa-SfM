@@ -18,6 +18,9 @@ geo_anchor:
   depth_dir: depths
   depth_qc_edge_margin_px: 8
   depth_qc_require_valid_patch: true
+  # pipeline_roma_sfm.py changes this to black_bg_thresh (default 10) only for
+  # coordinate_system=normalized CityGaussian scenes.
+  depth_qc_min_brightness: null
   depth_scale: 1.0
   enable: true
   fast_build_database: false
@@ -30,6 +33,8 @@ geo_anchor:
   # 500 still covers ~99.5% of the 12x16 image grid on full DJI, while
   # bounding the full model to <=449,500 query links instead of 1,798,000.
   link_max_tracks_per_query: 500
+  # Parallel proposal build across queries (track merge stays serial/deterministic).
+  link_workers: 8
   ba_min_query_observations: 30
   link_min_ref_observations: 2
   link_use_prior_reproj_filter: false
@@ -89,12 +94,12 @@ matching:
   resume: true
 paths:
   dfsfm_root: third_party/DetectorFreeSfM
-  romav2_root: third_party/RoMaV2
+  gim_root: third_party/gim
 roma:
-  compile: false
+  checkpoint: third_party/gim/weights/gim_roma_100h.ckpt
   device: cuda:0
   seed: 0
+  img_size: 672
   min_confidence: 0.05
-  num_matches: 2000
-  preserve_overlap_scores: true
-  setting: mega1500
+  num_matches: 1000
+  resize_max: null

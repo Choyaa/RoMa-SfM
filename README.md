@@ -1,12 +1,12 @@
-# RoMa-SfM
+# RoMa-SfM (`GIM` branch)
 
-Portable RoMaV2 matching + multi-reference depth anchors + weighted COLMAP
+Portable **GIM-RoMa** matching + multi-reference depth anchors + weighted COLMAP
 bundle adjustment + fixed-pose 3D Gaussian Splatting quality validation. This
-repository is self-contained at the source-code level: RoMaV2, the required
-DetectorFreeSfM/HLoc runtime, modified COLMAP, Gaussian Splatting and its CUDA
-extensions are vendored under `third_party/`.
+branch replaces the default RoMaV2 matcher with
+[GIM](https://github.com/xuelunshen/gim) (`gim_roma`). RoMaV2 sources remain
+under `third_party/RoMaV2` but are unused by the default pipeline.
 
-The pipeline preserves RoMa subpixel coordinates and confidence, builds tracks
+The pipeline preserves matcher subpixel coordinates and confidence, builds tracks
 with multiple reference and query observations, fuses multiple depth anchors,
 estimates anchor uncertainty, and uses continuous per-point weights in BA.
 
@@ -15,8 +15,10 @@ estimates anchor uncertainty, and uses continuous per-point weights in BA.
 ```text
 RoMa-SfM/
 ├── roma_sfm/                         # pipeline implementation
+│   └── match_gim_roma.py             # GIM-RoMa pairwise matcher
 ├── scripts/
 │   ├── bootstrap.sh                  # create one Conda env + build COLMAP
+│   ├── download_gim_roma_ckpt.sh     # fetch gim_roma_100h.ckpt
 │   ├── run_sfm.sh                    # foreground/background launcher
 │   ├── run_full_pipeline.sh          # SfM -> fixed-pose 3DGS -> metrics
 │   ├── prepare_airzoo_scene.py       # convert query/ref input + generate pairs
@@ -27,7 +29,8 @@ RoMa-SfM/
 ├── configs/
 ├── examples/airzoo_input_template/
 ├── third_party/
-│   ├── RoMaV2/
+│   ├── gim/                          # GIM / GIM-RoMa (weights not in git)
+│   ├── RoMaV2/                       # legacy, unused by default
 │   ├── gaussian-splatting/           # trainer, renderer, metrics, CUDA source
 │   └── DetectorFreeSfM/
 │       ├── src/                      # minimal geo-anchor/BA runtime
@@ -38,8 +41,11 @@ RoMa-SfM/
 ```
 
 `data/`, `runs/`, weights, checkpoints, caches and compiled `build/` directories
-are ignored by Git. The vendored runtime source is about 20 MB; no dataset or
-model checkpoint is included.
+are ignored by Git. Download GIM-RoMa weights after clone:
+
+```bash
+bash scripts/download_gim_roma_ckpt.sh
+```
 
 ## Why there used to be two Conda environments
 
@@ -153,6 +159,11 @@ Example:
   axis flip. Do not feed a generic Euler or COLMAP world-to-camera matrix into
   these files without applying this exact conversion.
 
+For CityGaussian model-space poses, add `"coordinate_system": "normalized"`
+to `intrinsics_meta.json`. Pose rows then mean
+`name x y z euler_x euler_y euler_z`: local translation and SciPy `xyz` Euler
+angles in degrees, with no WGS84/ECEF conversion or camera-axis swap.
+
 ### Intrinsics
 
 `intrinsics_meta.json`:
@@ -164,7 +175,8 @@ Example:
   "fx": 675.0,
   "fy": 675.0,
   "cx": 480.0,
-  "cy": 270.0
+  "cy": 270.0,
+  "coordinate_system": "ecef"
 }
 ```
 
@@ -176,6 +188,12 @@ the matching `reference_K` and image size before launching the core pipeline.
 Query intrinsics are initialized from this calibration; with
 `share_query_camera: true`, all queries share one camera whose focal/distortion
 parameters may be refined according to the BA config.
+
+Normalized CityGaussian scenes may additionally set `"black_bg_thresh": 10`.
+The AirZoo launcher uses 10 by default for normalized scenes and rejects
+reference pixels whose mean RGB is at or below that value, even if the renderer
+wrote a positive depth. This prevents black sky/empty Gaussians from becoming
+geo anchors; ECEF scenes are unaffected.
 
 ### Reference depth
 

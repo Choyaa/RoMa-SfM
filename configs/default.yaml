@@ -1,18 +1,20 @@
-# RoMa-SfM: RoMaV2 fine matching + geo-anchor (ref depth) + BA
+# RoMa-GIM-SfM: GIM-RoMa fine matching + geo-anchor (ref depth) + BA
 # No MultiviewMatcher post-refinement.
 
 paths:
-  romav2_root: third_party/RoMaV2
+  gim_root: third_party/gim
   dfsfm_root: third_party/DetectorFreeSfM
 
 roma:
   seed: 0
-  setting: mega1500          # outdoor SfM preset (LR+HR fine match inside RoMaV2)
+  img_size: 672
+  # Official GIM-RoMa checkpoint (demo.py --model gim_roma)
+  checkpoint: third_party/gim/weights/gim_roma_100h.ckpt
   # Keep enough random dense samples for cross-ref collisions; cap final tracks below.
-  num_matches: 2000
-  compile: false
-  preserve_overlap_scores: true  # disable Mega1500's >0.05 -> 1 clipping
+  num_matches: 1000
   min_confidence: 0.05
+  # Optional long-side cap before padding (null = GIM demo default, no max resize)
+  resize_max: null
   device: cuda:0
 
 matching:
@@ -61,10 +63,14 @@ geo_anchor:
   max_depth: 2500.0
   depth_qc_edge_margin_px: 8
   depth_qc_require_valid_patch: true
+  # Optional mean-RGB threshold for rendered references whose black sky can
+  # still contain positive depth. Null keeps ordinary RGB scenes unchanged.
+  depth_qc_min_brightness: null
   # Build true multi-ref tracks and retain only a robust 3D-consistent subset.
   link_min_ref_observations: 2
   link_max_ref_observations: 8
   link_max_tracks_per_query: 500   # spatially balanced cap after multi-ref/depth QC
+  link_workers: 8                  # parallel proposal build; 1 = legacy serial
   ba_min_query_observations: 30    # zero-link queries always fail independently
   link_grid_rows: 12
   link_grid_cols: 16

@@ -9,7 +9,9 @@ scipy
 opencv-python-headless
 pyproj
 natsort
+einops
 
 # Install separately:
-#   pip install -e /path/to/RoMaV2
+#   bash scripts/download_gim_roma_ckpt.sh
 # DetectorFreeSfM is used via PYTHONPATH for geo_anchor + COLMAP BA (not pip-installed).
+# GIM-RoMa code lives in third_party/gim (added to sys.path at runtime).

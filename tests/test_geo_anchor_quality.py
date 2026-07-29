@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import h5py
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 
 def _camera(geo, focal=1000.0):
@@ -141,3 +143,46 @@ def test_two_reference_fusion_is_not_an_endpoint_and_covariance_is_psd(
     assert np.linalg.eigvalsh(covariance).min() >= scene.anchor_uncertainty_floor_m**2 - 1e-10
     assert result["n_refs"] == 2
     assert scene.anchor_min_ba_weight <= result["ba_weight"] <= 1.0
+
+
+def test_normalized_pose_uses_local_xyz_and_xyz_euler(geo_anchor_module):
+    geo = geo_anchor_module
+    scene = geo.GeoAnchorScene.__new__(geo.GeoAnchorScene)
+    scene.coordinate_system = "normalized"
+    scene.origin = np.asarray([1.0, 2.0, 3.0])
+    pose = np.asarray([5.0, 7.0, 11.0, 4.0, -12.0, 35.0])
+
+    transform = scene.pose_to_local_transform(pose)
+    np.testing.assert_allclose(transform[:3, 3], pose[:3] - scene.origin)
+    np.testing.assert_allclose(
+        transform[:3, :3],
+        Rotation.from_euler("xyz", pose[3:6], degrees=True).as_matrix(),
+    )
+    np.testing.assert_allclose(scene._pose_to_local_transform(pose), transform)
+
+    qvec, tvec = geo.c2w_to_colmap(transform)
+    np.testing.assert_allclose(geo.colmap_to_c2w(qvec, tvec), transform, atol=1e-12)
+
+
+def test_reference_brightness_mask_rejects_positive_background_depth(
+    tmp_path: Path, geo_anchor_module
+):
+    geo = geo_anchor_module
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    image = np.zeros((4, 5, 3), dtype=np.uint8)
+    image[2:] = 30
+    assert cv2.imwrite(str(image_dir / "ref.png"), image)
+
+    scene = geo.GeoAnchorScene.__new__(geo.GeoAnchorScene)
+    scene.image_dir = str(image_dir)
+    scene.min_depth = 0.1
+    scene.max_depth = None
+    scene.depth_qc_min_brightness = 10.0
+    scene._depth_valid_mask_cache = {}
+    scene._reference_brightness_cache = {}
+    depth = np.ones((4, 5), dtype=np.float32)
+
+    valid = scene._load_depth_valid_mask_cached("ref.png", depth)
+    assert not valid[:2].any()
+    assert valid[2:].all()

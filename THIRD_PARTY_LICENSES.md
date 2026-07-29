@@ -3,7 +3,10 @@
 This repository vendors the runtime source required for reproducible SfM and
 fixed-pose 3DGS evaluation:
 
-- `third_party/RoMaV2`: RoMaV2, MIT License. See its `LICENSE`.
+- `third_party/gim`: GIM (including GIM-RoMa), MIT License. See its `LICENSE`.
+  The `gim_roma_100h.ckpt` weight is downloaded separately (see
+  `scripts/download_gim_roma_ckpt.sh`); it is not redistributed here.
+- `third_party/RoMaV2`: legacy RoMaV2 sources retained unused, MIT License.
 - `third_party/DetectorFreeSfM`: DetectorFreeSfM runtime subset, Apache-2.0.
 - `third_party/DetectorFreeSfM/third_party/Hierarchical_Localization`: HLoc,
   Apache-2.0.
@@ -15,5 +18,5 @@ fixed-pose 3DGS evaluation:
   for non-commercial research/evaluation; review it before publishing or
   redistributing this repository.
 
-The vendored code includes local RoMa-SfM integration changes. Upstream baseline
-revisions are recorded in `REPRODUCIBILITY.md`.
+The vendored code includes local RoMa-GIM-SfM integration changes. Upstream
+baseline revisions are recorded in `REPRODUCIBILITY.md`.
